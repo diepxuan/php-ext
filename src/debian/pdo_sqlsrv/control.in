@@ -13,33 +13,28 @@ Depends: msodbcsql18
 Section: php
 Standards-Version: 2.0.1
 Homepage: https://pecl.php.net/package/_MODULE_
-# dh-php (pkg-pecl.mk) build mọi version trong `DH_PHP_VERSIONS_DEFAULT`
-# trừ khi control.in khai X-PHP-Versions. Không khai thì trixie có
-# php8.6-dev nên nó thử build 8.6 và code PHP không compile:
+# dh-php (pkg-pecl.mk) chọn version PHP để build theo
+# `X-PHP-Versions` nếu có; không có thì theo mặc định của distro (bookworm/
+# trixie: phpquery -V, lọc thêm min/max trong package.xml).
+#
+# Không khai field này thì trixie (có php8.6-dev) thử build 8.6 và chết:
 #   init.cpp:656: error: 'INI_BOOL' was not declared in this scope
-#   init.cpp:657: error: 'INI_INT' was not declared in this scope
 #   shared/core_stream.cpp:280: too few arguments to function
 #     php_stream_wrapper_log_error
-# (run 50288124794, php-sqlsrv + php-pdo_sqlsrv trên trixie/bookworm).
-# runkit7 đã khai và pass; sqlsrv/pdo_sqlsrv chưa khai. Danh sách dưới
-# Dùng đúng danh sách của runkit7 (đã pass cả buster với php7.3).
-# dh-php lấy GIAO của danh sách này với `phpquery -V` của distro
-# (pkg-pecl.mk: DH_PHP_VERSIONS := $(filter $(AVAILABLE_PHP_VERSIONS),...)).
-# Nếu chỉ ghi 8.1..8.5 thì buster (chỉ có php7.3-dev) giao rỗng và
-# pkg-pecl.mk chết `$(error DH_PHP_VERSIONS cannot be empty)`.
-# Theo ràng buộc của CHÍNH upstream, không đoán: package.xml của
-# sqlsrv/pdo_sqlsrv 5.13.3 khai
+# (run 50288124794, php-sqlsrv + php-pdo_sqlsrv).
+#
+# Danh sách KHÔNG được đoán: package.xml của sqlsrv/pdo_sqlsrv 5.13.3 khai
 #   <dependencies><required><php><min>8.3.0</min></php>
-# nên chỉ 8.3 trở lên mới hợp lệ. Với dh-php 5.x (bookworm/trixie), khai
-# X-PHP-Versions sẽ BỎ QUA bộ lọc min đó — đặt 7.2..8.5 (PR #17) làm nó thử
-# build 7.2 và chết:
+# nên chỉ 8.3 trở lên hợp lệ. Lưu ý X-PHP-Versions là OVERRIDE: nó thay cho
+# bộ lọc min/max của dh-php 5.x, nên đặt 7.2..8.5 (PR #17) ép build 7.2 và
+# chết ngay:
 #   pdo_stmt.cpp:601: error: 'php_pdo_stmt_set_column_count' was not declared
 #   shared/core_stmt.cpp:1588: error: 'GC_ADDREF' was not declared in this scope
-#   init.cpp:656: error: 'INI_BOOL' was not declared in this scope
-# (run 50293807827). Vì vậy danh sách phải là 8.3 8.4 8.5, đúng min upstream.
+# (run 50293807827, jammy/noble/bookworm/trixie).
 #
-# buster/bullseye dùng dh-php 0.34/0.35 KHÔNG hỗ trợ X-PHP-Versions, nên dòng
-# này ở đó bị bỏ qua và chúng vẫn lọc theo min=8.3.0 như trước.
+# buster/bullseye dùng dh-php 0.34/0.35 không biết field này (kiểm bằng
+# podman: grep -c X-PHP-Versions = 0) nên dòng dưới bị bỏ qua ở đó; chúng vẫn
+# lọc theo min=8.3.0 như trước.
 X-PHP-Versions: 8.3 8.4 8.5
 
 Package: _PROJECT_
