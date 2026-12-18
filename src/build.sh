@@ -159,10 +159,24 @@ switch_apt_to_archive() {
 
     case "$DISTRIB" in
         debian)
+            # Debian: chuyển THẲNG cho buster/bullseye, không chờ apt báo lỗi.
+            #
+            # bullseye vẫn trả 200 cho deb.debian.org/debian/dists/bullseye/Release
+            # (đo 2026-12-18) nên `apt-get update` KHÔNG báo gì; chỉ khi install
+            # mới lộ:
+            #   E: Failed to fetch http://deb.debian.org/debian-security/pool/
+            #      updates/main/p/perl/perl_5.32.1-4+deb11u5_amd64.deb  404
+            #   E: Unable to fetch some archives, maybe run apt-get update or
+            #      try with --fix-missing?
+            # (run 50278442408, php-sqlsrv on debian-11). Vì vậy trigger của
+            # `apt-get update` bỏ sót bullseye. ductn-lar cũng chuyển thẳng
+            # cho buster|bullseye.
+            case "$CODENAME" in
+                buster|bullseye) ;;
+                *) return 0 ;;
+            esac
             suite="$(case "$CODENAME" in buster) echo "$CODENAME/updates" ;; *) echo "$CODENAME-security" ;; esac)"
-            out=$(run_as_sudo apt-get update 2>&1 || true)
-            grep -qiE 'Failed to fetch .*404|does not have a Release file|is not valid yet|no longer has a Release|Unable to fetch some archives' <<<"$out" || return 0
-            echo "::warning::$CODENAME is no longer on deb.debian.org; switching to archive.debian.org"
+            echo "::warning::$CODENAME is past EOL; switching to archive.debian.org"
             for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
                 [[ -f "$f" ]] || continue
                 run_as_sudo sed -i \
