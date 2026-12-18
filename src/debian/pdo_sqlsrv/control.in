@@ -13,6 +13,21 @@ Depends: msodbcsql18
 Section: php
 Standards-Version: 2.0.1
 Homepage: https://pecl.php.net/package/_MODULE_
+# dh-php (pkg-pecl.mk) build mọi version trong `DH_PHP_VERSIONS_DEFAULT`
+# trừ khi control.in khai X-PHP-Versions. Không khai thì trixie có
+# php8.6-dev nên nó thử build 8.6 và code PHP không compile:
+#   init.cpp:656: error: 'INI_BOOL' was not declared in this scope
+#   init.cpp:657: error: 'INI_INT' was not declared in this scope
+#   shared/core_stream.cpp:280: too few arguments to function
+#     php_stream_wrapper_log_error
+# (run 50288124794, php-sqlsrv + php-pdo_sqlsrv trên trixie/bookworm).
+# runkit7 đã khai và pass; sqlsrv/pdo_sqlsrv chưa khai. Danh sách dưới
+# Dùng đúng danh sách của runkit7 (đã pass cả buster với php7.3).
+# dh-php lấy GIAO của danh sách này với `phpquery -V` của distro
+# (pkg-pecl.mk: DH_PHP_VERSIONS := $(filter $(AVAILABLE_PHP_VERSIONS),...)).
+# Nếu chỉ ghi 8.1..8.5 thì buster (chỉ có php7.3-dev) giao rỗng và
+# pkg-pecl.mk chết `$(error DH_PHP_VERSIONS cannot be empty)`.
+X-PHP-Versions: 7.2 7.3 7.4 8.0 8.1 8.2 8.3 8.4 8.5
 
 Package: _PROJECT_
 Architecture: all
