@@ -346,17 +346,67 @@ if [[ -n "$SOURCE_URL" ]]; then
     _repo_project=$(echo "$_repo_path" | cut -d '/' -f2)
 
     # Get latest release version (similar to pecl search)
-    stability=$(curl -s "https://api.github.com/repos/${_repo_owner}/${_repo_project}/releases/latest" | grep -o '"tag_name": *"[^"]*"' | cut -d '"' -f4)
+    #
+    # API này KHÔNG xác thực (60 request/giờ/IP) và runner dùng chung IP nên
+    # dễ hết hạn mức: lúc đó câu trả lời là {"message":"API rate limit..."},
+    # grep không ra tag_name, stability rỗng, curl tải về trang 404 rồi
+    # `tar xvzf` chết:
+    #   gzip: stdin: not in gzip format
+    #   tar: Child returned status 1
+    # đã gặp ở run 50278442408, php-runkit7 trên ubuntu-22.04 (các distro
+    # khác cùng script lại pass, vì request đó không bị chặn).
+    #
+    # Vì vậy: nếu không lấy được tag hoặc file tải về không giải được thì
+    # fallback sang clone đúng SOURCE_BRANCH - luôn có, không phụ thuộc API.
+    stability=$(curl -s "https://api.github.com/repos/${_repo_owner}/${_repo_project}/releases/latest" |
+        grep -o '"tag_name": *"[^"]*"' | cut -d '"' -f4 || true)
 
-    # Download release tarball (similar to pecl download)
-    package_dist="${_repo_project}-${stability}.tgz"
-    curl -sL "https://github.com/${_repo_owner}/${_repo_project}/releases/download/${stability}/${package_dist}" -o "$source_dir/${package_dist}"
+    if [[ -n "$stability" ]]; then
+        package_dist="${_repo_project}-${stability}.tgz"
+        curl -sL "https://github.com/${_repo_owner}/${_repo_project}/releases/download/${stability}/${package_dist}" -o "$source_dir/${package_dist}"
+    fi
 
-    # Extract tarball
-    tar xvzf "$source_dir/${package_dist}" -C "$source_dir"
+    # Extract tarball if it really is gzip; otherwise git clone.
+    #
+    # Chỗ này phải tạo ra thư mục đúng tên "<name>-<release>" đọc từ
+    # package.xml, vì dh-php (pkg-pecl.mk) làm:
+    #   PECL_SOURCE_<ver> := <package/name>-<package/version/release>
+    #   cp -a $(PECL_SOURCE_<ver>) build-<ver>
+    # nên tên thư mục khác đi thì `cp -a` không tìm thấy và build chết.
+    if [[ -n "${package_dist:-}" && -f "$source_dir/$package_dist" ]] && gzip -t "$source_dir/$package_dist" 2>/dev/null; then
+        tar xvzf "$source_dir/$package_dist" -C "$source_dir"
+    else
+        echo "::warning::Release asset unavailable (API rate limit or missing); cloning ${SOURCE_URL} ($SOURCE_BRANCH)"
+        rm -f "$source_dir/${package_dist:-nonexistent}"
+        _tmp_clone="$source_dir/.clone-src"
+        rm -rf "$_tmp_clone"
+        git clone --depth=1 --branch "${SOURCE_BRANCH:-main}" "$SOURCE_URL" "$_tmp_clone"
+        # Dùng php để đọc package.xml: chắc chắn có (build cần php), còn xml2
+        # chỉ tới cùng gói dh-php và có thể thiếu trên một số distro.
+        if [[ -f "$_tmp_clone/package.xml" ]]; then
+            _xml_name=$(php -r 'echo simplexml_load_file($argv[1])->name;' "$_tmp_clone/package.xml" 2>/dev/null || true)
+            _xml_rel=$(php -r 'echo simplexml_load_file($argv[1])->version->release;' "$_tmp_clone/package.xml" 2>/dev/null || true)
+            package_clog=$(php -r 'echo simplexml_load_file($argv[1])->notes;' "$_tmp_clone/package.xml" 2>/dev/null || true)
+        fi
+        # Không có package.xml thì dùng tên repo/vers 0 — nhưng khi đó dh-php
+        # cũng không xác định được PECL_SOURCE, build sẽ lộ ra ngay.
+        _xml_name=${_xml_name:-$_repo_project}
+        _xml_rel=${_xml_rel:-0.0.0}
+        _src_dirname="${_xml_name}-${_xml_rel}"
+        mv "$_tmp_clone" "$source_dir/$_src_dirname"
+        package_dist="${_src_dirname}.tgz"
+        SOURCE_CLONED="$source_dir/$_src_dirname"
+    fi
 
-    # Read changelog notes
-    package_clog=$(php -r "echo simplexml_load_file('$source_dir/package.xml')->notes;" 2>/dev/null)
+    # Read changelog notes. Trong tarball, package.xml nằm ở $source_dir; với
+    # nhánh clone fallback nó nằm trong thư mục nguồn vừa tạo — nên ưu tiên
+    # đọc từ đó, nếu không thì package_clog rỗng và dch nhận message rỗng.
+    if [[ -n "${SOURCE_CLONED:-}" ]]; then
+        _xml="$SOURCE_CLONED/package.xml"
+    else
+        _xml="$source_dir/package.xml"
+    fi
+    package_clog=$(php -r 'echo (is_file($argv[1]) ? simplexml_load_file($argv[1])->notes : "");' "$_xml" 2>/dev/null)
 else
     stability=$(pecl search $module 2>/dev/null | grep ^$module | awk '{print $3}' | sed 's|[()]||g')
     pecl download $module-$stability
@@ -394,9 +444,16 @@ mod debian/$module.ini
 EOF
 [[ -f "$debian_dir/$module/rules" ]] && cat "$debian_dir/$module/rules" >>"$rules"
 [[ -f "$debian_dir/$module/php.ini" ]] && cat "$debian_dir/$module/php.ini" >>"$debian_dir/$module.ini"
+# Khi clone fallback, package_dist="clone" nên đường dẫn theo tên tar không
+# dùng được; lấy thư mục nguồn thực tế.
+if [[ -n "${SOURCE_CLONED:-}" ]]; then
+    _src_tree="$SOURCE_CLONED"
+else
+    _src_tree="$source_dir/${package_dist%.tgz}"
+fi
 [[ -f "$build_dir/$module.config.m4" ]] &&
     cat "$build_dir/$module.config.m4" |
-    tee -a "$source_dir/${package_dist%.tgz}/config.m4"
+    tee -a "$_src_tree/config.m4"
 end_group
 
 start_group Update Package Configuration in Changelog
