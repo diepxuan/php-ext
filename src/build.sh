@@ -410,6 +410,18 @@ if [[ -n "$SOURCE_URL" ]]; then
         mv "$_tmp_clone" "$source_dir/$_src_dirname"
         package_dist="${_src_dirname}.tgz"
         SOURCE_CLONED="$source_dir/$_src_dirname"
+
+        # dh-php (pkg-pecl.mk) tìm package.xml NGAY tại thư mục build:
+        #   PACKAGE_XML_<ver> := $(word 1,$(wildcard package-<ver>.xml \
+        #                          package-<basename>.xml package.xml))
+        # Tarball của GitHub để package.xml ở gốc $source_dir (cùng cấp với
+        # runkit7-<ver>/), còn bản clone thì chỉ có ở trong thư mục repo.
+        # Thiếu file ở gốc thì PACKAGE_XML rỗng -> PECL_SOURCE=undefined ->
+        #   cp -a undefined build-7.2
+        #   make: *** [/usr/share/dh-php/pkg-pecl.mk:113: configure-7.2-stamp] Error 1
+        # (run 50293807827, php-runkit7 trên ubuntu-22.04 - lần đầu nhánh
+        # fallback chạy thật). Chép lên gốc cho khớp layout tarball.
+        cp "$SOURCE_CLONED/package.xml" "$source_dir/package.xml"
     fi
 
     # Read changelog notes. Trong tarball, package.xml nằm ở $source_dir; với
