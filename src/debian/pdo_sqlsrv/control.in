@@ -27,7 +27,20 @@ Homepage: https://pecl.php.net/package/_MODULE_
 # (pkg-pecl.mk: DH_PHP_VERSIONS := $(filter $(AVAILABLE_PHP_VERSIONS),...)).
 # Nếu chỉ ghi 8.1..8.5 thì buster (chỉ có php7.3-dev) giao rỗng và
 # pkg-pecl.mk chết `$(error DH_PHP_VERSIONS cannot be empty)`.
-X-PHP-Versions: 7.2 7.3 7.4 8.0 8.1 8.2 8.3 8.4 8.5
+# Theo ràng buộc của CHÍNH upstream, không đoán: package.xml của
+# sqlsrv/pdo_sqlsrv 5.13.3 khai
+#   <dependencies><required><php><min>8.3.0</min></php>
+# nên chỉ 8.3 trở lên mới hợp lệ. Với dh-php 5.x (bookworm/trixie), khai
+# X-PHP-Versions sẽ BỎ QUA bộ lọc min đó — đặt 7.2..8.5 (PR #17) làm nó thử
+# build 7.2 và chết:
+#   pdo_stmt.cpp:601: error: 'php_pdo_stmt_set_column_count' was not declared
+#   shared/core_stmt.cpp:1588: error: 'GC_ADDREF' was not declared in this scope
+#   init.cpp:656: error: 'INI_BOOL' was not declared in this scope
+# (run 50293807827). Vì vậy danh sách phải là 8.3 8.4 8.5, đúng min upstream.
+#
+# buster/bullseye dùng dh-php 0.34/0.35 KHÔNG hỗ trợ X-PHP-Versions, nên dòng
+# này ở đó bị bỏ qua và chúng vẫn lọc theo min=8.3.0 như trước.
+X-PHP-Versions: 8.3 8.4 8.5
 
 Package: _PROJECT_
 Architecture: all
