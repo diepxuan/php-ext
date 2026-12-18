@@ -478,10 +478,33 @@ if [[ -n "$SOURCE_URL" ]]; then
     fi
     package_clog=$(php -r 'echo (is_file($argv[1]) ? simplexml_load_file($argv[1])->notes : "");' "$_xml" 2>/dev/null)
 else
-    stability=$(pecl search $module 2>/dev/null | grep ^$module | awk '{print $3}' | sed 's|[()]||g')
-    pecl download $module-$stability
-    package_dist=$(ls | grep $module)
-    tar xvzf $package_dist -C $source_dir
+    # Lấy version mới nhất. KHÔNG chỉ dựa vào `pecl search`: output của nó
+    # không ổn định và đã rỗng giữa chừng, khiến lệnh sau thành
+    # `pecl download sqlsrv-`:
+    #   parsePackageName(): "" is neither a valid version nor a valid state in "sqlsrv-"
+    #   invalid package name/package file "sqlsrv-"
+    #   download failed
+    #   ##[error]Process completed with exit code 1.
+    # (run 50315444159, php-sqlsrv on debian-11 — cùng script pass ở run trước.)
+    #
+    # pecl.php.net có REST endpoint trả đúng một dòng version, ổn định hơn
+    # nhiều; thử nó trước, rồi mới tới `pecl search`.
+    stability=$(curl -fs --max-time 30 "https://pecl.php.net/rest/r/${module}/latest.txt" 2>/dev/null | tr -d '[:space:]' || true)
+    if [[ -z "$stability" ]]; then
+        stability=$(pecl search $module 2>/dev/null | grep "^$module" | awk '{print $3}' | sed 's|[()]||g')
+    fi
+    if [[ -z "$stability" ]]; then
+        echo "::error::Không xác định được version của $module (pecl REST và pecl search đều rỗng)"
+        exit 1
+    fi
+
+    pecl download "$module-$stability"
+    package_dist=$(ls | grep "$module" | head -n1)
+    if [[ -z "$package_dist" ]]; then
+        echo "::error::pecl download $module-$stability không tạo ra file nào"
+        exit 1
+    fi
+    tar xvzf "$package_dist" -C "$source_dir"
     package_clog=$(php -r "echo simplexml_load_file('$source_dir/package.xml')->notes;" 2>/dev/null)
 fi
 end_group
