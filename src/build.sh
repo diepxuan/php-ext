@@ -270,23 +270,67 @@ $SUDO apt-get -y install lsb-release ca-certificates curl
 # Không có repo đó thì vẫn build được vì dh-php/php-all-dev/php-pear có sẵn
 # trong main/universe của chính Ubuntu/Debian (đã kiểm chứng cho buster, jammy,
 # noble, plucky, oracular).
+#
+# KHÔNG đủ nếu chỉ probe Release. Đo 2026-12-18: sury.org bỏ hẳn bản build
+# Debian 11 khỏi pool nhưng VẪN để lại dists/bullseye (index còn, 2491 package,
+# Release 200) — mọi file .deb trỏ tới đều 404:
+#   E: Failed to fetch https://packages.sury.org/php/pool/main/p/php-defaults/
+#      php-common_101+0~20261021.78+debian11~1.gbp53f25f_all.deb  404
+#   E: Unable to fetch some archives
+# (run 50288124794/50293807827, php-sqlsrv on debian-11). Kiểm bằng `ls-lR.xz`
+# của họ: 0 entry nào còn chữ "debian11" (debian12/13/ubuntu còn ~6850 mỗi
+# loại).
+#
+# Vì vậy probe phải kiểm chính file gói đầu tiên trong index: lấy Filename
+# của package có mặt, rồi tải thử. Index 200 + file 404 => repo chết bán phần.
+repo_pool_alive() {
+    local dists_url=$1
+    local base idx f
+    # Filename trong Packages tính từ GỐC repo, không phải từ dists/:
+    #   https://packages.sury.org/php/dists/bullseye + pool/main/... => 404
+    #   https://packages.sury.org/php + pool/main/...          => 200
+    base="${dists_url%/dists/*}"
+    # Packages (không nén) hoặc Packages.gz (phải gunzip; trả về byte nhị phân
+    # nếu không giải nén, awk sẽ không đọc được - đo trên ondrej PPA).
+    for f in main/binary-amd64/Packages main/binary-amd64/Packages.gz; do
+        if [[ "$f" == *.gz ]]; then
+            idx=$(curl -fsL --max-time 30 "$dists_url/$f" 2>/dev/null | gzip -dc 2>/dev/null) || continue
+        else
+            idx=$(curl -fsL --max-time 30 "$dists_url/$f" 2>/dev/null) || continue
+        fi
+        # Phải probe gói PHP, KHÔNG phải Filename đầu tiên: gói đầu tiên là
+        # debsuryorg-archive-keyring (không phụ thuộc distro) nên vẫn 200 dù
+        # repo đã chết cho bullseye - đo 2026-12-18.
+        f=$(printf '%s\n' "$idx" | awk '/^Package: php-common$/{p=1} p&&/^Filename:/{print $2; exit}')
+        [[ -n "$f" ]] || f=$(printf '%s\n' "$idx" | awk '/^Filename:/{print $2}' | head -1)
+        [[ -n "$f" ]] || continue
+        if curl -fs -o /dev/null --max-time 30 "$base/$f"; then
+            return 0
+        fi
+        return 1
+    done
+    return 1
+}
+
 if [[ $DISTRIB == "ubuntu" ]]; then
     if curl -fs -o /dev/null --max-time 20 \
-        "https://ppa.launchpadcontent.net/ondrej/php/ubuntu/dists/$CODENAME/Release"; then
+        "https://ppa.launchpadcontent.net/ondrej/php/ubuntu/dists/$CODENAME/Release" &&
+        repo_pool_alive "https://ppa.launchpadcontent.net/ondrej/php/ubuntu/dists/$CODENAME"; then
         $SUDO apt install -y software-properties-common
         $SUDO add-apt-repository ppa:ondrej/php -y
     else
-        echo "::warning::ppa:ondrej/php has no $CODENAME; using distro php packages instead"
+        echo "::warning::ppa:ondrej/php unusable for $CODENAME (no Release or pool 404); using distro php packages instead"
     fi
 elif [[ $DISTRIB == "debian" ]]; then
     if curl -fs -o /dev/null --max-time 20 \
-        "https://packages.sury.org/php/dists/$CODENAME/Release"; then
+        "https://packages.sury.org/php/dists/$CODENAME/Release" &&
+        repo_pool_alive "https://packages.sury.org/php/dists/$CODENAME"; then
         ${SUDO} curl -sSLo /tmp/debsuryorg-archive-keyring.deb https://packages.sury.org/debsuryorg-archive-keyring.deb
         ${SUDO} dpkg -i /tmp/debsuryorg-archive-keyring.deb
         echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $CODENAME main" |
             $SUDO tee /etc/apt/sources.list.d/php.list >/dev/null
     else
-        echo "::warning::sury.org has no $CODENAME; using distro php packages instead"
+        echo "::warning::sury.org unusable for $CODENAME (no Release or pool 404); using distro php packages instead"
     fi
 fi
 
