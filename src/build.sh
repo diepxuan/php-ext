@@ -40,10 +40,16 @@ run_as_sudo() {
     _SUDO=sudo
     command -v sudo &>/dev/null || _SUDO=''
     echo "Running as sudo: $*"
+    # PHẢI quote "$@". Không quote thì mỗi arg còn bị word-split: một sed
+    # expression chứa dấu cách, ví dụ
+    #   sed -i -e 's| buster/updates| buster/updates|g' file
+    # bị tách thành nhiều arg và sed chết:
+    #   sed: -e expression #5, char 2: unterminated `s' command
+    # Đã gặp thật ở job archive-keyring buster, run 50275577359.
     if [[ $EUID -ne 0 ]]; then
-        $_SUDO $@
+        $_SUDO "$@"
     else
-        $@
+        "$@"
     fi
 }
 SUDO=${SUDO:-'run_as_sudo'}
