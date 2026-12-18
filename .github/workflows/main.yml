@@ -82,6 +82,11 @@ jobs:
   # - php-ext update -> push sang php-runkit7, php-sqlsrv, php-pdo_sqlsrv
   # - php-runkit7/php-sqlsrv/php-pdo_sqlsrv update -> merge ve php-ext
   package-sync:
+    # CHỈ chạy trên push vào main. Trước đây không có điều kiện này nên một
+    # PR cũng chạy `git push --force` sang 3 repo con và `git push` vào ppa.
+    # Đã thấy run 25239075578 (event=pull_request) vẫn chạy package-sync và
+    # báo success.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -126,10 +131,12 @@ jobs:
           # Push sang cac repo con
           for repo in "${REPOS[@]}"; do
             echo "=== Pushing to $repo ==="
-            if git push "$repo" main --force; then
+            # KHÔNG --force: ép sẽ ghi đè commit chỉ có ở repo con và mất
+            # lịch sử. Push thường; bị từ chối thì để lộ ra trong log.
+            if git push "$repo" main; then
               echo "Pushed to diepxuan/$repo"
             else
-              echo "Failed to push to diepxuan/$repo"
+              echo "::warning::Push to diepxuan/$repo rejected - repo con có commit riêng, cần merge về trước"
             fi
           done
 
@@ -186,9 +193,18 @@ jobs:
 
           git clone --depth=1 --branch=main git@github.com:diepxuan/ppa.git
           cd ppa
-          git submodule update --init --recursive --remote
+
+          # Chỉ cập nhật 4 submodule của nhóm php. `git submodule update
+          # --remote` không có đường dẫn sẽ cập nhật MỌI submodule trong ppa
+          # rồi `git add src/` commit hết - sửa php lại bump submodule của
+          # package khác và kéo theo trigger build của package đó.
+          PHP_SUBMODULES="src/php-ext src/diepxuan/php-sqlsrv src/diepxuan/php-pdo_sqlsrv src/diepxuan/php-runkit7"
+          for sm in $PHP_SUBMODULES; do
+            git submodule update --init --remote "$sm"
+          done
+
           if [ -n "$(git status --porcelain=v1 2>/dev/null)" ]; then
-            git add src/
+            git add $PHP_SUBMODULES
             git commit -m "chore: sync php-ext submodule: ${{ github.event.head_commit.message }}"
             git push || true
           fi

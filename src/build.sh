@@ -104,12 +104,96 @@ DISTRIB=${DISTRIB:-$DISTRIB_ID}
 DISTRIB=${DISTRIB:-$ID}
 DISTRIB=$(echo "$DISTRIB" | tr '[:upper:]' '[:lower:]')
 
+# Runner ubuntu-latest hiện là 26.04 "resolute", PPA chỉ phục vụ tới plucky
+# (25.04). Giữ nguyên thì .deb mang +ubuntu~26.04 và không codename nào nhận.
+case "$CODENAME" in
+    buster|bullseye|bookworm|trixie|bionic|focal|jammy|noble|oracular|plucky) ;;
+    resolute)
+        echo "::warning::runner is $CODENAME (Ubuntu $RELEASE), PPA stops at plucky; publishing as plucky"
+        CODENAME=plucky
+        RELEASE=25.04
+        ;;
+    *)
+        echo "::error::Unsupported codename $CODENAME (DISTRIB=$DISTRIB RELEASE=$RELEASE)"
+        exit 1
+        ;;
+esac
+
 env CODENAME $CODENAME
 env RELEASE $RELEASE
 env DISTRIB $DISTRIB
 end_group
 
 cd $source_dir
+
+start_group "EOL archive fallback"
+# Distro EOL: Ubuntu -> old-releases.ubuntu.com, Debian -> archive.debian.org.
+#
+# Vì sao phải sửa: php-* vẫn để deb.debian.org / archive.ubuntu.com, nên
+# buster và oracular chết ngay ở apt update:
+#   E: The repository 'http://deb.debian.org/debian buster Release'
+#      does not have a Release file.
+#   Error: The repository 'http://archive.ubuntu.com/ubuntu oracular Release'
+#      does not have a Release file.
+#   E: Unable to locate package build-essential
+#
+# Cách quyết định: chạy `apt-get update` thật rồi đọc lỗi của nó. KHÔNG probe
+# `dists/<codename>/Release` — bullseye vẫn 200 trên deb.debian.org trong khi
+# file .deb cụ thể 404 (đo 2026-12-14), probe sẽ bỏ sót.
+#
+# Tên suite security cũng khác nhau: buster dùng `buster/updates`,
+# bullseye mới dùng `bullseye-security` (đo 2026-12-18, xem
+# ductn-lar/src/build.sh). Không phải lúc nào cũng còn dữ liệu: buster main
+# chỉ có libc6-dev 2.28-10+deb10u1, bản cũ hơn libc6 đã cài (deb10u3) trong
+# image, nên mất suite security là apt báo
+#   build-essential : Depends: libc6-dev but it is not going to be installed
+#   E: Unable to correct problems, you have held broken packages.
+switch_apt_to_archive() {
+    local out suite
+
+    case "$DISTRIB" in
+        debian)
+            suite="$(case "$CODENAME" in buster) echo "$CODENAME/updates" ;; *) echo "$CODENAME-security" ;; esac)"
+            out=$(run_as_sudo apt-get update 2>&1 || true)
+            grep -qiE 'Failed to fetch .*404|does not have a Release file|is not valid yet|no longer has a Release|Unable to fetch some archives' <<<"$out" || return 0
+            echo "::warning::$CODENAME is no longer on deb.debian.org; switching to archive.debian.org"
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+                [[ -f "$f" ]] || continue
+                run_as_sudo sed -i \
+                    -e 's|https\?://deb\.debian\.org/debian|http://archive.debian.org/debian|g' \
+                    -e 's|https\?://security\.debian\.org/debian-security|http://archive.debian.org/debian-security|g' \
+                    -e "s|/dists/$CODENAME/updates|/dists/$suite|g" \
+                    -e "s|/dists/$CODENAME-security|/dists/$suite|g" \
+                    -e "s| $CODENAME/updates| $suite|g" \
+                    -e "s| $CODENAME-security| $suite|g" \
+                    "$f" || true
+            done
+            echo "Acquire::Check-Valid-Until \"0\";" | run_as_sudo tee -a /etc/apt/apt.conf.d/99archive >/dev/null
+            echo "Acquire::AllowInsecureRepositories \"true\";" | run_as_sudo tee -a /etc/apt/apt.conf.d/99archive >/dev/null
+            echo "APT::Get::AllowUnauthenticated \"true\";" | run_as_sudo tee -a /etc/apt/apt.conf.d/99archive >/dev/null
+            ;;
+        ubuntu)
+            out=$(run_as_sudo apt-get update 2>&1 || true)
+            grep -qiE 'does not have a Release file|no longer has a Release|is not valid yet' <<<"$out" || return 0
+            echo "::warning::$CODENAME is no longer on archive.ubuntu.com; switching to old-releases.ubuntu.com"
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+                [[ -f "$f" ]] || continue
+                run_as_sudo sed -i \
+                    -e 's|http://archive\.ubuntu\.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g' \
+                    -e 's|http://security\.ubuntu\.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g' \
+                    "$f" || true
+            done
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+
+    echo "--- sources after switch ---"
+    grep -rhE '^(deb|URIs)' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | head -10 || true
+}
+switch_apt_to_archive
+end_group
 
 start_group "Install Build Dependencies"
 APT_CONF_FILE=/etc/apt/apt.conf.d/50build-deb-action
@@ -154,14 +238,36 @@ $SUDO apt-get -y install lsb-release ca-certificates curl
     $SUDO tee /etc/apt/sources.list.d/prod.list >/dev/null
 
 # add repository for install missing depends
+#
+# PHẢI kiểm tra repo có tồn tại cho codename này không rồi mới thêm. Thêm mà
+# không có thì apt update báo:
+#   E: The repository 'https://ppa.launchpadcontent.net/ondrej/php/ubuntu
+#      plucky Release' does not have a Release file.
+# và mỗi lần apt install sau đó đều nhiễu; đo 2026-12-18: ondrej/php có
+# bionic..noble + resolute nhưng KHÔNG có oracular/plucky; sury có
+# bullseye..trixie nhưng KHÔNG có buster.
+#
+# Không có repo đó thì vẫn build được vì dh-php/php-all-dev/php-pear có sẵn
+# trong main/universe của chính Ubuntu/Debian (đã kiểm chứng cho buster, jammy,
+# noble, plucky, oracular).
 if [[ $DISTRIB == "ubuntu" ]]; then
-    $SUDO apt install software-properties-common
-    $SUDO add-apt-repository ppa:ondrej/php -y
+    if curl -fs -o /dev/null --max-time 20 \
+        "https://ppa.launchpadcontent.net/ondrej/php/ubuntu/dists/$CODENAME/Release"; then
+        $SUDO apt install -y software-properties-common
+        $SUDO add-apt-repository ppa:ondrej/php -y
+    else
+        echo "::warning::ppa:ondrej/php has no $CODENAME; using distro php packages instead"
+    fi
 elif [[ $DISTRIB == "debian" ]]; then
-    ${SUDO} curl -sSLo /tmp/debsuryorg-archive-keyring.deb https://packages.sury.org/debsuryorg-archive-keyring.deb
-    ${SUDO} dpkg -i /tmp/debsuryorg-archive-keyring.deb
-    echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $CODENAME main" |
-        $SUDO tee /etc/apt/sources.list.d/php.list >/dev/null
+    if curl -fs -o /dev/null --max-time 20 \
+        "https://packages.sury.org/php/dists/$CODENAME/Release"; then
+        ${SUDO} curl -sSLo /tmp/debsuryorg-archive-keyring.deb https://packages.sury.org/debsuryorg-archive-keyring.deb
+        ${SUDO} dpkg -i /tmp/debsuryorg-archive-keyring.deb
+        echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $CODENAME main" |
+            $SUDO tee /etc/apt/sources.list.d/php.list >/dev/null
+    else
+        echo "::warning::sury.org has no $CODENAME; using distro php packages instead"
+    fi
 fi
 
 $SUDO apt update || true
@@ -350,8 +456,23 @@ done < <(ls $pwd_dir/ | grep -E $regex)
 ls -la $dists_dir
 end_group
 
-start_group Publish Package to Launchpad
-cat | tee ~/.dput.cf <<-EOF
+start_group "Publish Package to Launchpad (disabled)"
+# dput lên Launchpad đang TẮT.
+#
+# Kênh publish hiện tại là reprepro trong diepxuan/.github (job `publish`),
+# đọc .deb từ src/diepxuan/<module>/dists/. dput ở đây là đường cũ: mỗi lần
+# build thành công vẫn đẩy source .changes lên ppa.launchpad.net, log thật:
+#   Uploading to caothu91ppa (via ftp to ppa.launchpad.net):
+#     Uploading php-sqlsrv_5.13.1+debian~12.dsc: done.
+# Nó tạo ra một kênh publish song song ngoài ý muốn, và mất mạng/ftp là thêm
+# một cách làm đỏ job dù package đã build xong.
+#
+# Bật lại bằng DPUT_ENABLED=true khi cần.
+DPUT_ENABLED=${DPUT_ENABLED:-false}
+if [[ "${DPUT_ENABLED}" != "true" ]]; then
+    echo "dput is disabled (DPUT_ENABLED=${DPUT_ENABLED}); skipping Launchpad upload."
+else
+    cat | tee ~/.dput.cf <<-EOF
 [caothu91ppa]
 fqdn = ppa.launchpad.net
 method = ftp
@@ -359,14 +480,8 @@ incoming = ~caothu91/ubuntu/ppa/
 login = anonymous
 allow_unsigned_uploads = 0
 EOF
-
-# package=$(ls -a $dists_dir | grep _source.changes | head -n 1)
-
-# [[ -n $package ]] &&
-#     package=$dists_dir/$package &&
-#     [[ -f $package ]] &&
-#     dput caothu91ppa $package || true
-while read -r package; do
-    dput caothu91ppa $dists_dir/$package || true
-done < <(ls $dists_dir | grep -E '.*(_source.changes)$')
+    while read -r package; do
+        dput caothu91ppa "$dists_dir/$package" || true
+    done < <(ls "$dists_dir" | grep -E '.*(_source.changes)$')
+fi
 end_group
