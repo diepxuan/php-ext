@@ -361,20 +361,43 @@ KEYS=$(gpg --list-secret-keys --keyid-format=long | awk '/sec/{print $2}' | cut 
 
 # Lặp qua từng key và chỉnh sửa
 for KEY in $KEYS; do
-    # Cập nhật expiration date của subkey
-    gpg --batch --command-fd 0 --edit-key "$KEY" <<EOF
+    # `expire 0 / save` KHÔNG phải no-op: nó ký lại binding (uid self-sig
+    # 0x13 + subkey binding 0x18) theo thời gian hiện tại. APT Debian 13
+    # dùng sqv (Sequoia), đòi binding phải có hiệu lực TẠI thời điểm chữ ký
+    # InRelease:
+    #   Signing key on C8BD5D6C... is not bound:
+    #     No binding signature at time 2026-12-14T03:19:15Z
+    # Nên ký lại tại một mốc CỐ ĐỊNH = max(uid binding, created+1), để key
+    # giữ nguyên binding qua mọi lần build. Sớm hơn uid binding thì gpg từ
+    # chối (không backdate được); bằng đúng thời điểm tạo key thì gpg báo
+    # `Time conflict`.
+    target_ts=$(gpg --with-colons --list-secret-keys "$KEY" 2>/dev/null |
+        awk -F: '
+          $1 == "sec" || $1 == "ssb" { if ($6 + 1 > t) t = $6 + 1 }
+          $1 == "uid" { if ($6 > t) t = $6 }
+          END { print t }
+        ')
+
+    if [ -n "$target_ts" ]; then
+        echo "Ký lại expire tại mốc ổn định: $target_ts"
+
+        # Cập nhật expiration date của subkey
+        gpg --batch --faked-system-time "${target_ts}!" --command-fd 0 --edit-key "$KEY" <<EOF || true
 key 1
 expire
 0
 save
 EOF
 
-    # Cập nhật expiration date của key chính
-    gpg --batch --command-fd 0 --edit-key "$KEY" <<EOF
+        # Cập nhật expiration date của key chính
+        gpg --batch --faked-system-time "${target_ts}!" --command-fd 0 --edit-key "$KEY" <<EOF || true
 expire
 0
 save
 EOF
+    else
+        echo "Không đọc được mốc ký lại của $KEY — bỏ qua expire."
+    fi
 
     # Đặt key thành Ultimate Trust
     gpg --batch --command-fd 0 --edit-key "$KEY" <<EOF
